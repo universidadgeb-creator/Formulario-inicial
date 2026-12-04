@@ -223,13 +223,25 @@ textarea{resize:vertical;min-height:110px;line-height:1.5;font-size:17px;}
   background:var(--accent);color:var(--accent-ink);font-size:12.5px;font-weight:700;
   padding:6px 8px 6px 14px;border-radius:999px;display:flex;align-items:center;gap:8px;
 }
+.zone-chip.detail{width:100%;max-width:320px;justify-content:space-between;text-align:left;border-radius:14px;}
+.zone-chip.detail strong{display:block;}
+.zone-chip.detail small{display:block;font-size:12.5px;font-weight:500;}
 .zone-chip .x{cursor:pointer;opacity:.65;font-size:11px;}
 .zone-chip .x:hover{opacity:1;}
 .zone-empty{color:var(--muted);font-weight:500;font-size:13px;}
 
 /* floor plan — spatial layout matching the real Center floor plan, rotated so the
    entrance sits at the bottom, the way a member sees it walking in */
-svg.floorplan{width:100%;max-width:320px;height:auto;}
+svg.floorplan{display:block;width:100%;height:auto;overflow:visible;}
+.plan-host{position:relative;width:100%;max-width:320px;}
+.zone-hint{font-size:13px;font-weight:600;color:var(--muted);text-align:center;}
+.zone-tip{
+  position:absolute;z-index:5;width:max-content;max-width:210px;padding:10px 13px;border-radius:12px;
+  background:var(--ink);color:var(--bg);font-size:13px;line-height:1.4;pointer-events:none;
+  box-shadow:0 8px 22px rgba(0,0,0,.22);opacity:0;visibility:hidden;transition:opacity .15s;
+}
+.zone-tip.on{opacity:1;visibility:visible;}
+.zone-tip strong{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px;}
 .gymzone-context{fill:var(--line);stroke:var(--bg);stroke-width:1.5;}
 .gymzone-label{font-size:11px;font-family:"Archivo",sans-serif;font-weight:700;fill:var(--ink-soft);pointer-events:none;text-anchor:middle;}
 .gymzone-label.selected{fill:var(--accent-ink);}
@@ -396,14 +408,22 @@ const ABANDONO = ["Falta de motivación","No veía resultados","Lesiones / moles
 const CAPACIDADES = ["Movilidad","Fuerza","Potencia","Resistencia"];
 const GYM_ZONE_NAMES = {
   salon_clases:"Salón de clases",
-  medicion_lab47:"Medición Lab 47",
   funcional_hyrox:"Funcional / Hyrox",
   fuerza_peso_libre:"Fuerza (Peso libre)",
   movilidad:"Movilidad",
-  recovery:"Recovery",
   fuerza_integrado:"Fuerza (Peso integrado)",
   fuerza_libre_inferior:"Fuerza (Peso libre, planta baja)",
   cardio:"Resistencia y Potencia (Cardio)"
+};
+// Texto del popup que explica cada área del plano.
+const GYM_ZONE_INFO = {
+  cardio:["Cardio","Caminadoras y elípticas"],
+  fuerza_peso_libre:["Peso libre","Barras, discos y mancuernas"],
+  fuerza_libre_inferior:["Peso libre (planta baja)","Barras, discos y mancuernas"],
+  fuerza_integrado:["Peso integrado","Máquinas y poleas"],
+  funcional_hyrox:["Hyrox","Entrenamiento funcional"],
+  movilidad:["Movilidad","Calentamiento y estiramiento"],
+  salon_clases:["Clases","Clases grupales"]
 };
 
 // Equipo y horarios. Horas en formato 24h (.5 = y media).
@@ -486,6 +506,7 @@ const STORAGE_KEY = "vivo47_intake_draft_v2";
 try{
   const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)||"null");
   if(saved) Object.assign(state, saved);
+  state.zonasGym = (state.zonasGym||[]).filter(z=>GYM_ZONE_NAMES[z]); // borradores con áreas ya retiradas
 }catch(e){}
 function persistDraft(){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){} }
 
@@ -544,7 +565,7 @@ function floorplanSVG(selected){
   const sel = id => selected.includes(id) ? "zone selected" : "zone";
   const labelCls = id => "gymzone-label"+(selected.includes(id) ? " selected" : "");
   function cell(id,x,y,w,h,short){
-    return '<rect class="'+sel(id)+'" data-zone="'+id+'" x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="8"><title>'+GYM_ZONE_NAMES[id]+'</title></rect>'+
+    return '<rect class="'+sel(id)+'" data-zone="'+id+'" x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="8" tabindex="0" role="button" aria-pressed="'+selected.includes(id)+'" aria-label="'+GYM_ZONE_INFO[id].join(": ")+'"/>'+
            '<text class="'+labelCls(id)+'" x="'+(x+w/2)+'" y="'+(y+h/2+4)+'">'+short+'</text>';
   }
   const cw=84, ch=70, gx=8, gy=8;
@@ -561,9 +582,7 @@ function floorplanSVG(selected){
     cell("funcional_hyrox",x2,y2,cw,ch,"Hyrox")+
     cell("fuerza_integrado",x3,y2,cw,ch,"Integrado")+
 
-    cell("medicion_lab47",x1,y3,cw,ch,"Lab 47")+
-    cell("movilidad",x2,y3,cw,ch,"Movilidad")+
-    cell("recovery",x3,y3,cw,ch,"Recovery")+
+    cell("movilidad",x1,y3,totalW,ch,"Movilidad")+
 
     '<rect class="gymzone-context" x="'+x1+'" y="'+y4+'" width="'+cw+'" height="'+ch+'" rx="8"/>'+
     '<text class="gymzone-context-label" x="'+(x1+cw/2)+'" y="'+(y4+ch/2+3)+'">Vestidores</text>'+
@@ -575,25 +594,58 @@ function floorplanSVG(selected){
   '</svg>';
 }
 
+let tappedZone = null, tipTimer = null;
 function renderGymMap(container){
   const wrap = el("div","bodymap-wrap");
-  const host = el("div"); host.innerHTML = floorplanSVG(state.zonasGym);
+  wrap.appendChild(el("div","zone-hint","ⓘ Pasa el cursor o toca cada área para ver qué incluye"));
+  const host = el("div","plan-host"); host.innerHTML = floorplanSVG(state.zonasGym);
   wrap.appendChild(host);
 
+  const tip = el("div","zone-tip");
+  tip.setAttribute("role","status");
+  host.appendChild(tip);
+  const showTip = node=>{
+    const [name, text] = GYM_ZONE_INFO[node.getAttribute("data-zone")];
+    const box = node.ownerSVGElement.viewBox.baseVal;
+    const x = +node.getAttribute("x"), y = +node.getAttribute("y"), w = +node.getAttribute("width"), h = +node.getAttribute("height");
+    const across = (x+w/2)/box.width*100, below = y===0;
+    tip.innerHTML = '<strong>'+name+'</strong>'+text;
+    tip.style.left = across+"%";
+    tip.style.top = (below ? y+h+6 : y-6)/box.height*100+"%";
+    tip.style.transform = "translate(-"+across+"%,"+(below ? "0" : "-100%")+")";
+    tip.classList.add("on");
+  };
+  const hideTip = ()=>tip.classList.remove("on");
+
   host.querySelectorAll("[data-zone]").forEach(node=>{
-    node.addEventListener("click", ()=>{
+    const toggle = ()=>{
       const z = node.getAttribute("data-zone");
       const i = state.zonasGym.indexOf(z);
       if(i>-1) state.zonasGym.splice(i,1); else state.zonasGym.push(z);
+      tappedZone = z;
       persistDraft(); renderStep();
-    });
+    };
+    node.addEventListener("click", toggle);
+    node.addEventListener("keydown", e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); toggle(); } });
+    node.addEventListener("mouseenter", ()=>showTip(node));
+    node.addEventListener("focus", ()=>showTip(node));
+    node.addEventListener("mouseleave", hideTip);
+    node.addEventListener("blur", hideTip);
   });
+  // Tocar vuelve a dibujar el paso: en celular, donde no hay cursor, el popup se repone unos segundos.
+  clearTimeout(tipTimer);
+  if(tappedZone){
+    const node = host.querySelector('[data-zone="'+tappedZone+'"]');
+    if(node){ showTip(node); tipTimer = setTimeout(hideTip, 3500); }
+    tappedZone = null;
+  }
 
   const chips = el("div","zone-chips");
   if(state.zonasGym.length){
     state.zonasGym.forEach(z=>{
-      const chip = el("div","zone-chip");
-      chip.innerHTML = GYM_ZONE_NAMES[z]+' <span class="x">✕</span>';
+      const chip = el("div","zone-chip detail");
+      const [name, text] = GYM_ZONE_INFO[z];
+      chip.innerHTML = '<span><strong>'+name+'</strong><small>'+text+'</small></span><span class="x">✕</span>';
       chip.querySelector(".x").onclick = ()=>{ state.zonasGym = state.zonasGym.filter(x=>x!==z); persistDraft(); renderStep(); };
       chips.appendChild(chip);
     });
